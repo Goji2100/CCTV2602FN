@@ -18,7 +18,6 @@ uint64_t cachedFreeBytes   = 0;
 uint64_t cachedTotalBytes  = 0;
 uint64_t cachedUsedBytes   = 0;
 
-// 初期解像度は setup() で CAM_FRAME_SIZE の実行時の値から上書きする
 volatile char     currentResCode     = 'V';
 volatile uint16_t currentVideoWidth  = 640;
 volatile uint16_t currentVideoHeight = 480;
@@ -44,7 +43,6 @@ static size_t   ringHead  = 0;
 static size_t   ringTail  = 0;
 static portMUX_TYPE ringMux = portMUX_INITIALIZER_UNLOCKED;
 
-// Non-invasive diagnostics for camera/SD throughput analysis.
 static uint32_t ringDropCount = 0;
 static uint32_t ringHighWaterBytes = 0;
 static uint32_t maxWriterItemUs = 0;
@@ -94,8 +92,6 @@ bool initSDCard() {
   SdAccessGuard sdGuard;
   if (!sdGuard.locked()) return false;
 
-  // Freenove ESP32-S3 WROOM: SD_MMC 1-bit mode
-  // setPins(CLK, CMD, D0)
   if (!SD_MMC.setPins(SD_MMC_CLK_PIN, SD_MMC_CMD_PIN, SD_MMC_D0_PIN)) {
     Serial.println("SD_MMC.setPins failed");
     return false;
@@ -142,8 +138,6 @@ static bool storageAtOrAboveLimit() {
   return used * 100ULL >= total * (uint64_t)SD_USAGE_LIMIT_PERCENT;
 }
 
-// SD使用率が90%以上なら、日時ファイル名順（古い順）にAVIを削除する。
-// この処理はSD Writerタスクから呼び、録画書き込みと同時実行しない。
 static void cleanupOldRecordings() {
   SdAccessGuard sdGuard;
   if (!sdGuard.locked()) return;
@@ -177,7 +171,6 @@ static void cleanupOldRecordings() {
       break;
     }
     updateFreeSpaceCache();
-    // FATの再走査・削除処理後にIdleタスクへ実行機会を渡す。
     vTaskDelay(pdMS_TO_TICKS(1));
   }
 }
@@ -193,7 +186,6 @@ static String getNextAviFilename() {
              (timeInfo.tm_year + 1900) % 100, timeInfo.tm_mon + 1, timeInfo.tm_mday,
              timeInfo.tm_hour, timeInfo.tm_min, timeInfo.tm_sec, r);
     String candidate(buf);
-    // 同一秒に再起動・再開した場合でも既存ファイルを上書きしない。
     if (!SD_MMC.exists(candidate)) return candidate;
     for (uint8_t suffix = 1; suffix < 100; ++suffix) {
       snprintf(buf, sizeof(buf), "/rec/%02d%02d%02d_%02d%02d%02d_%02u_%c.avi",
@@ -203,7 +195,6 @@ static String getNextAviFilename() {
       if (!SD_MMC.exists(candidate)) return candidate;
     }
   }
-  // NTP未同期時は誤った日時を付けず、未同期であることを名前に明示する。
   do {
     snprintf(buf, sizeof(buf), "/rec/unsynced_%lu_%c.avi", (unsigned long)++unsyncedFileCounter, (char)currentResCode);
   } while (SD_MMC.exists(buf));
@@ -215,7 +206,7 @@ static void writeAviHeaderPlaceholder(File &f, uint16_t width, uint16_t height, 
   uint32_t usPerFrame = (fps > 0) ? (1000000UL / fps) : 66666UL;
 
   writeFourCC(f, "RIFF");
-  writeU32LE(f, 0); // [4] 後で更新
+  writeU32LE(f, 0);
   writeFourCC(f, "AVI ");
 
   writeFourCC(f, "LIST");
@@ -227,8 +218,8 @@ static void writeAviHeaderPlaceholder(File &f, uint16_t width, uint16_t height, 
   writeU32LE(f, usPerFrame);
   writeU32LE(f, 1000000);
   writeU32LE(f, 0);
-  writeU32LE(f, 0x10); // AVIF_HASINDEX
-  writeU32LE(f, 0);    // [48] totalFrames 後で更新
+  writeU32LE(f, 0x10);
+  writeU32LE(f, 0);
   writeU32LE(f, 0);
   writeU32LE(f, 1);
   writeU32LE(f, 100000);
@@ -251,7 +242,7 @@ static void writeAviHeaderPlaceholder(File &f, uint16_t width, uint16_t height, 
   writeU32LE(f, 1);
   writeU32LE(f, fps);
   writeU32LE(f, 0);
-  writeU32LE(f, 0);    // [140] streamLength 後で更新
+  writeU32LE(f, 0);
   writeU32LE(f, 100000);
   writeU32LE(f, 0xFFFFFFFF);
   writeU32LE(f, 0);
@@ -270,7 +261,7 @@ static void writeAviHeaderPlaceholder(File &f, uint16_t width, uint16_t height, 
   writeU32LE(f, 0); writeU32LE(f, 0); writeU32LE(f, 0); writeU32LE(f, 0);
 
   writeFourCC(f, "LIST");
-  writeU32LE(f, 0);    // [216] moviSize 後で更新
+  writeU32LE(f, 0);
   writeFourCC(f, "movi");
 }
 
@@ -287,21 +278,11 @@ static void startNewAviFile() {
   }
 
   frameCount   = 0;
-  moviDataSize = 4; // "movi" 4 bytes
+  moviDataSize = 4;
   aviStartMs   = millis();
-  // 開始時は仮の25fpsでヘッダーを書き込み、終了時(finishCurrentAviFile)に実測fpsで更新する。
   writeAviHeaderPlaceholder(aviFile, currentVideoWidth, currentVideoHeight, 25);
   Serial.printf("REC START: %s\n", currentAviPath.c_str());
 }
-
-// 定期flushは診断試験のため無効化。
-// 録画停止時のfinishCurrentAviFile()、異常停止時のflush/closeは維持する。
-#if AVI_PERIODIC_FLUSH_ENABLED
-static void checkpointCurrentAviFile() {
-  if (!aviFile) return;
-  aviFile.flush();
-}
-#endif
 
 static void finishCurrentAviFile() {
   if (!aviFile) return;
@@ -311,7 +292,7 @@ static void finishCurrentAviFile() {
   writeU32LE(aviFile, idx1Size);
   for (uint32_t i = 0; i < frameCount; i++) {
     writeFourCC(aviFile, "00dc");
-    writeU32LE(aviFile, 0x10); // AVIIF_KEYFRAME
+    writeU32LE(aviFile, 0x10);
     writeU32LE(aviFile, aviIndex[i].offset);
     writeU32LE(aviFile, aviIndex[i].size);
   }
@@ -319,14 +300,13 @@ static void finishCurrentAviFile() {
   uint32_t fileSize = (uint32_t)aviFile.position();
   uint32_t riffSize = (fileSize > 8) ? (fileSize - 8) : 0;
 
-  // 実測録画時間とフレーム数から実際のfpsを算出（1〜60fpsにクランプ）
   const uint32_t elapsedMs = (aviStartMs > 0) ? (uint32_t)(millis() - aviStartMs) : 0;
   uint32_t actualFps = 25;
   uint32_t actualUsPerFrame = 40000;
   if (frameCount >= 2 && elapsedMs >= 200) {
     actualUsPerFrame = (uint32_t)(((uint64_t)elapsedMs * 1000ULL) / frameCount);
-    if (actualUsPerFrame < 16666UL) actualUsPerFrame = 16666UL;   // max 60fps
-    if (actualUsPerFrame > 1000000UL) actualUsPerFrame = 1000000UL; // min 1fps
+    if (actualUsPerFrame < 16666UL) actualUsPerFrame = 16666UL;
+    if (actualUsPerFrame > 1000000UL) actualUsPerFrame = 1000000UL;
     actualFps = (uint32_t)((1000000ULL + (actualUsPerFrame / 2)) / actualUsPerFrame);
     if (actualFps < 1) actualFps = 1;
     if (actualFps > 60) actualFps = 60;
@@ -334,19 +314,14 @@ static void finishCurrentAviFile() {
 
   aviFile.seek(4);
   writeU32LE(aviFile, riffSize);
-
-  aviFile.seek(32);  // avih.dwMicroSecPerFrame
+  aviFile.seek(32);
   writeU32LE(aviFile, actualUsPerFrame);
-
   aviFile.seek(48);
   writeU32LE(aviFile, frameCount);
-
-  aviFile.seek(132); // strh.dwRate (dwScale=1)
+  aviFile.seek(132);
   writeU32LE(aviFile, actualFps);
-
   aviFile.seek(140);
   writeU32LE(aviFile, frameCount);
-
   aviFile.seek(216);
   writeU32LE(aviFile, moviDataSize);
 
@@ -429,8 +404,6 @@ bool pushToRing(uint8_t cmd, const uint8_t *data, uint32_t len) {
   return true;
 }
 
-// SD書き込み異常時は録画をラッチ停止する。破損したAVIを正常終了扱いで
-// idx1/ヘッダー更新しない。File.close() が内部の fclose() を実行する。
 static void abortRecordingOnStorageError(const char *reason, int writeErrno,
                                           int positionErrno, int sizeErrno) {
   if (recorderFaulted) return;
@@ -444,14 +417,11 @@ static void abortRecordingOnStorageError(const char *reason, int writeErrno,
   Serial.printf("file=%s frames_written=%lu\n", currentAviPath.c_str(),
                 (unsigned long)frameCount);
 
-  // カメラ側から新しいフレームが投入されないようにし、
-  // すでにキューに残っている未書き込みフレームも破棄する。
   portENTER_CRITICAL(&ringMux);
   ringTail = ringHead;
   portEXIT_CRITICAL(&ringMux);
 
   if (aviFile) {
-    // flushの戻り値はFile APIから取得できない。close()内のfcloseも実行する。
     aviFile.flush();
     aviFile.close();
   }
@@ -493,11 +463,18 @@ static void sdWriterTask(void *param) {
       if (!sdGuard.locked()) { vTaskDelay(pdMS_TO_TICKS(1)); continue; }
       const uint32_t writerItemStartUs = micros();
       bool shortWrite = false;
+
+      // MAX_INDEX_FRAMES 到達時はサイレント停止せず、自動ローテーションして継続する
+      if (aviFile && frameCount >= maxIndexEntries) {
+        Serial.printf("REC ROTATE: max index frames reached (%lu)\n", (unsigned long)maxIndexEntries);
+        finishCurrentAviFile();
+        recSegmentStartMs = millis();
+      }
+
       if (!aviFile && sdInitialized) {
         startNewAviFile();
       }
       if (aviFile && frameCount < maxIndexEntries) {
-        // オンボードLED(GPIO 2, アクティブHIGH): 書き込み開始で点灯
         digitalWrite(SD_LED_PIN, SD_LED_ACTIVE_LOW ? LOW : HIGH);
 
         uint32_t chunkOffset = moviDataSize;
@@ -523,23 +500,6 @@ static void sdWriterTask(void *param) {
                         (unsigned)jpegWritten, (unsigned)len);
           Serial.printf("path=%s frame=%lu fileValid=%u\n", currentAviPath.c_str(),
                         (unsigned long)frameCount, fileValidBefore ? 1U : 0U);
-          Serial.printf("fourccErrno=%d lengthErrno=%d JPEGerrno=%d\n",
-                        fourccErrno, lengthErrno, jpegErrno);
-          RecorderStats errorStats;
-          getRecorderStats(errorStats);
-          const uint32_t failedItemUs = (uint32_t)(micros() - writerItemStartUs);
-          Serial.printf("frameBytes=%u writerItemMs=%.2f freePSRAM=%uKB\n",
-                        (unsigned)len, failedItemUs / 1000.0f,
-                        (unsigned)(ESP.getFreePsram() / 1024));
-          Serial.printf("ringUsed=%luKB ringPeak=%luKB ringDrops=%lu shortWrites=%lu maxWriterMs=%.2f\n",
-                        (unsigned long)(errorStats.ringUsedBytes / 1024),
-                        (unsigned long)(errorStats.ringHighWaterBytes / 1024),
-                        (unsigned long)errorStats.ringDropCount,
-                        (unsigned long)errorStats.shortWriteCount,
-                        errorStats.maxWriterItemUs / 1000.0f);
-          Serial.printf("cardType=%u totalBytes=%llu usedBytes=%llu\n",
-                        (unsigned)SD_MMC.cardType(), (unsigned long long)SD_MMC.totalBytes(),
-                        (unsigned long long)SD_MMC.usedBytes());
           abortRecordingOnStorageError("frame write", jpegErrno ? jpegErrno :
                                         (fourccErrno ? fourccErrno : lengthErrno), 0, 0);
         } else {
@@ -551,8 +511,6 @@ static void sdWriterTask(void *param) {
             const int padErrno = errno;
             if (padWritten != 1 || padErrno != 0) {
               shortWrite = true;
-              Serial.printf("ERROR: SD AVI pad write failed: %u/1 errno=%d\n",
-                            (unsigned)padWritten, padErrno);
               abortRecordingOnStorageError("AVI pad write", padErrno, 0, 0);
             }
           }
@@ -563,7 +521,6 @@ static void sdWriterTask(void *param) {
             moviDataSize += 8 + len + pad;
           }
         }
-        // オンボードLED: 書き込み終了で消灯
         digitalWrite(SD_LED_PIN, SD_LED_ACTIVE_LOW ? HIGH : LOW);
       }
       const uint32_t writerItemElapsedUs = (uint32_t)(micros() - writerItemStartUs);
@@ -576,7 +533,6 @@ static void sdWriterTask(void *param) {
       if (sdGuard.locked()) finishCurrentAviFile();
     }
 
-    // 録画データが連続していてもCPU 0のIdleタスクを飢餓状態にしない。
     vTaskDelay(pdMS_TO_TICKS(1));
   }
 }
@@ -603,6 +559,5 @@ String getCurrentRecordingName() {
 
 uint32_t getCurrentRecordingBytes() {
   if (!isRecording || currentAviPath == "") return 0;
-  // RIFF/hdrl/moviヘッダ先頭 216バイト + moviDataSize（"movi" 4バイト込み）
   return 216 + moviDataSize;
 }

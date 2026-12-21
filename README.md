@@ -7,7 +7,7 @@ Freenove ESP32-S3 WROOM)
 <p align="center">
   <img src="images/img1.jpg" width="30%" alt="管理画面">
   <img src="images/img2.jpg" width="30%" alt="LIVE視聴">
-  <img src="images/img2.jpg" width="30%" alt="再生">
+  <img src="images/img3.jpg" width="30%" alt="再生">
 </p>
 
 【概要】

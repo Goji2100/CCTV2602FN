@@ -5,9 +5,9 @@ CCTV2602FN v5.6.4
 Freenove ESP32-S3 WROOM)
 
 <p align="center">
-  <img src="images/img4.jpg" width="30%" alt="管理画面">
-  <img src="images/img5.jpg" width="30%" alt="LIVE視聴">
-  <img src="images/img6.jpg" width="30%" alt="再生">
+  <img src="images/image4.jpg" width="30%" alt="管理画面">
+  <img src="images/image5.jpg" width="30%" alt="LIVE視聴">
+  <img src="images/image6.jpg" width="30%" alt="再生">
 </p>
 
 <p align="center">

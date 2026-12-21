@@ -3,7 +3,7 @@
 
 // Firmware identity: keep ZIP, folder, Serial Monitor and Web UI in sync.
 #define CCTV_PROJECT_NAME       "CCTV2602FN"
-#define CCTV_FIRMWARE_VERSION   "5.6.4"
+#define CCTV_FIRMWARE_VERSION   "5.6.5"
 
 // ==========================================
 // Freenove ESP32-S3 WROOM CAM カメラピン定義
@@ -59,8 +59,8 @@ constexpr const char* WEB_AUTH_PASS = "1234";
 #define CAM_FRAME_SIZE         FRAMESIZE_QVGA    // 320x240 (起動時のデフォルト解像度)
 #endif
 
-#define FILE_DURATION_MS       60*60*1000UL       // 1ファイルの長さ(ms)、デフォルトは10分(600000ms)
-#define SD_USAGE_LIMIT_PERCENT 90                 // 使用率90%で古い録画を削除
-#define MAX_INDEX_FRAMES       20000              // 10分×25fps=15,000フレーム (+余裕)
+#define FILE_DURATION_MS       20*60*1000UL       // 1ファイルの長さ(ms)、デフォルトは20分
+#define MAX_INDEX_FRAMES       32000              // 最大インデックスフレーム数 (到達時は自動ローテーション)
 
+#define SD_USAGE_LIMIT_PERCENT 90                 // 使用率90%で古い録画を削除
 #define RING_BUF_SIZE          (6 * 1024 * 1024)  // 6MB PSRAMリングバッファ

@@ -252,7 +252,6 @@ void setup() {
   initNetwork();
 
   // 起動時の初期解像度を CAM_FRAME_SIZE の実際の値から設定
-  // （#if プリプロセッサでの enum 比較による誤判定を防止）
   if (CAM_FRAME_SIZE == FRAMESIZE_QVGA) {
     setRecordingResolution('Q');
   } else if (CAM_FRAME_SIZE == FRAMESIZE_HVGA) {
@@ -271,11 +270,11 @@ void setup() {
   if (!initLiveFrameCache()) {
     Serial.println("LIVE cache unavailable; recording will continue");
   }
+  startMjpegStreamServer();
 
-  if (sdInitialized && !recorderFaulted) {
-    recSegmentStartMs = millis();
-    isRecording = true;
-  }
+  // 起動時は録画停止状態で待機（Web画面の「● 録画開始」で開始）
+  isRecording = false;
+  Serial.println("Boot ready: recording stopped (waiting for manual start)");
 
   if (!startCameraCaptureTask()) {
     Serial.println("Camera capture task failed; restarting disabled");
@@ -286,8 +285,6 @@ void setup() {
 void loop() {
   server.handleClient();
 
-  // オンボードLED(GPIO 2)は sdWriterTask のフレーム書き込みと連動。
-  // 録画停止時は念のため消灯を維持する。
   if (!isRecording) {
     digitalWrite(SD_LED_PIN, SD_LED_ACTIVE_LOW ? HIGH : LOW);
   }

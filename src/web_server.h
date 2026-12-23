@@ -10,6 +10,7 @@ extern String savedPass;
 extern bool isApSetupMode;
 
 void setupWebRoutes();
+void startMjpegStreamServer();
 // カメラタスクから最新JPEGをキャッシュし、Web側はキャッシュを配信する
 bool initLiveFrameCache();
 void updateLiveFrameCache(const uint8_t *data, size_t len);

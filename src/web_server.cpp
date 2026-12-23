@@ -173,7 +173,7 @@ static void handleRoot() {
   } else {
     html += R"rawliteral(<form method='GET' action='/rec' style='display:inline;margin:0'>
 <input type='hidden' name='cmd' value='start'>
-<select name='res' style='height:34px;border-radius:6px;background:#222;color:#fff;border:1px solid #444;padding:0 8px;vertical-align:middle;margin:2px 4px 2px 0;font-size:.88rem'>
+<select name='res' onchange='changeRes(this.value)' style='height:34px;border-radius:6px;background:#222;color:#fff;border:1px solid #444;padding:0 8px;vertical-align:middle;margin:2px 4px 2px 0;font-size:.88rem'>
 )rawliteral";
     html += "<option value='Q'" + selQ + ">QVGA (320x240)</option>";
     html += "<option value='H'" + selH + ">HVGA (480x320)</option>";
@@ -270,6 +270,21 @@ function toggleLive(){
     refresh();
   }
 }
+async function changeRes(res) {
+  try {
+    const r = await fetch('/res?res=' + encodeURIComponent(res), { cache: 'no-store' });
+    if (!r.ok) {
+      alert('解像度の変更に失敗しました: ' + await r.text());
+      return;
+    }
+    if (liveActive) {
+      const img = document.getElementById('liveImg');
+      img.src = '/snap?t=' + Date.now();
+    }
+  } catch (e) {
+    alert('通信エラー: ' + e.message);
+  }
+}
 const autoReloadEl = document.getElementById('autoReload');
 if (autoReloadEl) {
   const savedAuto = localStorage.getItem('cctv_auto_reload');
@@ -364,6 +379,25 @@ static void handleRecControl() {
   }
   server.sendHeader("Location", "/");
   server.send(302, "text/plain", "");
+}
+
+static void handleSetResolution() {
+  if (!checkAuth()) return;
+  if (isRecording) {
+    server.send(409, "text/plain; charset=utf-8", "録画中は解像度を変更できません");
+    return;
+  }
+  String resArg = server.arg("res");
+  if (resArg.length() == 0) {
+    server.send(400, "text/plain; charset=utf-8", "Missing res");
+    return;
+  }
+  char rc = (char)toupper(resArg[0]);
+  if (applyCameraResolution(rc)) {
+    server.send(200, "text/plain; charset=utf-8", String("OK:") + rc);
+  } else {
+    server.send(500, "text/plain; charset=utf-8", "Resolution change failed");
+  }
 }
 
 static void handlePlay() {
@@ -1199,6 +1233,7 @@ void setupWebRoutes() {
   server.on("/",         HTTP_GET,  handleRoot);
   server.on("/snap",     HTTP_GET,  handleSnap);
   server.on("/rec",      HTTP_GET,  handleRecControl);
+  server.on("/res",      HTTP_GET,  handleSetResolution);
   server.on("/play",     HTTP_GET,  handlePlay);
   server.on("/frame",    HTTP_GET,  handleFrame);
   server.on("/stream",   HTTP_GET,  handleStream);
@@ -1208,4 +1243,101 @@ void setupWebRoutes() {
   server.on("/delete",   HTTP_POST, handleDelete);
   server.on("/wifi",     HTTP_POST, handleWifiSave);
   server.begin();
+}
+
+// ==========================================
+// ポート81: motionEye 用 MJPEG ストリームサーバー
+// ==========================================
+static WiFiServer mjpegServer(81);
+
+static void mjpegStreamTask(void *param) {
+  mjpegServer.begin();
+  Serial.println("MJPEG Stream Server started on port 81 (/mjpeg)");
+
+  uint8_t *streamBuf = (uint8_t *)ps_malloc(LIVE_FRAME_MAX);
+  if (!streamBuf) {
+    Serial.println("MJPEG streamBuf PSRAM alloc failed");
+    vTaskDelete(nullptr);
+    return;
+  }
+
+  for (;;) {
+    WiFiClient client = mjpegServer.available();
+    if (!client) {
+      vTaskDelay(pdMS_TO_TICKS(10));
+      continue;
+    }
+
+    client.setNoDelay(true);
+    // リクエストラインとヘッダを読み飛ばす（簡易パース）
+    String reqLine = client.readStringUntil('\n');
+    while (client.connected()) {
+      String line = client.readStringUntil('\n');
+      if (line == "\r" || line.length() == 0) break;
+    }
+
+    if (reqLine.indexOf("GET /mjpeg") < 0) {
+      client.print("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+      client.stop();
+      continue;
+    }
+
+    // 同一LAN内運用前提でBasic認証なし配信
+    client.print(
+      "HTTP/1.1 200 OK\r\n"
+      "Content-Type: multipart/x-mixed-replace; boundary=frame\r\n"
+      "Cache-Control: no-store, no-cache, must-revalidate\r\n"
+      "Connection: close\r\n\r\n"
+    );
+
+    char hdr[128];
+    uint32_t lastSendMs = 0;
+    while (client.connected()) {
+      const uint32_t now = millis();
+      // 過度な帯域消費を防ぐため最大約 15 fps (66ms間隔) に調整
+      if (now - lastSendMs < 66) {
+        vTaskDelay(pdMS_TO_TICKS(5));
+        continue;
+      }
+
+      size_t len = 0;
+      if (liveLatestBuf && liveCacheMutex &&
+          xSemaphoreTake(liveCacheMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+        len = liveLatestLen;
+        if (len > 0 && len <= LIVE_FRAME_MAX) {
+          memcpy(streamBuf, liveLatestBuf, len);
+        }
+        xSemaphoreGive(liveCacheMutex);
+      }
+
+      if (len == 0) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+        continue;
+      }
+
+      int hdrLen = snprintf(hdr, sizeof(hdr),
+                            "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n",
+                            (unsigned)len);
+      if (client.write((const uint8_t *)hdr, hdrLen) == 0) break;
+
+      size_t sent = 0;
+      while (sent < len && client.connected()) {
+        size_t chunk = (len - sent > 4096) ? 4096 : (len - sent);
+        size_t n = client.write(streamBuf + sent, chunk);
+        if (n == 0) break;
+        sent += n;
+        delay(0);
+      }
+      if (sent < len) break;
+      if (client.write((const uint8_t *)"\r\n", 2) == 0) break;
+
+      lastSendMs = now;
+    }
+
+    client.stop();
+  }
+}
+
+void startMjpegStreamServer() {
+  xTaskCreatePinnedToCore(mjpegStreamTask, "mjpegStream", 6144, nullptr, 1, nullptr, 0);
 }

@@ -17,7 +17,7 @@ Freenove ESP32-S3 WROOM)
 </p>
 
 <p align="center">
-  <img src="images/image7.png" width="90%" alt="motionEye">
+  <img src="images/image7.jpg" width="90%" alt="motionEye">
 </p>
 
 【概要】
